@@ -1,8 +1,9 @@
 // Dokita — encrypted document vault (PWA). Firebase Auth + Firestore (Spark plan), client-side AES-GCM.
 import { DICT } from './i18n.js';
 import { photoToPage, openScanner, jpegsToPdf, loadImage, drawToCanvas, thumbFrom } from './scan.js';
+import { pdfPages, pdfThumb, thumbFromCanvas } from './pdfview.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const FB = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const CHUNK = 900 * 1024;           // Firestore docs max out at 1 MiB
 const MAX_FILE = 15 * 1024 * 1024;
@@ -103,7 +104,7 @@ const S = {
   user: null, vid: null, vault: null, key: null, locked: true,
   items: new Map(), raw: new Map(), pending: false, online: navigator.onLine,
   screen: 'boot', unsub: [], urls: new Map(), filter: 'all', query: '', reveal: new Set(),
-  draft: null, select: null, renderT: 0,
+  draft: null, select: null, renderT: 0, pdfViews: new Map(),
 };
 const V = () => S.vid;
 const uid = () => S.user && S.user.uid;
@@ -397,7 +398,7 @@ async function fileUrl(f) {
   const u = URL.createObjectURL(new Blob([await fileBytes(f)], { type: f.mime }));
   S.urls.set(f.id, u); return u;
 }
-function revokeUrls() { S.urls.forEach(u => URL.revokeObjectURL(u)); S.urls.clear(); }
+function revokeUrls() { S.urls.forEach(u => URL.revokeObjectURL(u)); S.urls.clear(); S.pdfViews.forEach(v => (v.urls || []).forEach(u => URL.revokeObjectURL(u))); S.pdfViews.clear(); }
 let prefetching = false;
 async function prefetchFiles() {
   if (prefetching || !S.online || !S.key) return;
@@ -957,12 +958,65 @@ const renderStarred = () => simpleList(T('starred'), docs().filter(d => d.star &
 const renderExpiring = () => simpleList(T('expiringTitle'), expiringDocs().filter(passFilter), 'home', T('noResults'));
 
 /* ================= document view ================= */
-function pageLabel(d, i) {
-  const n = (d.files || []).length;
-  const f = d.files[i];
-  if (f.mime === 'application/pdf') return f.name || 'PDF';
-  if (n === 2 && !d.files.some(x => x.scanned)) return i === 0 ? T('front') : T('back2');
+// Each image is one page; a PDF is expanded into its own pages.
+function viewLabel(d, views, i) {
+  const anyPdf = (d.files || []).some(f => f.mime === 'application/pdf');
+  if (views.length === 2 && !anyPdf && !(d.files || []).some(x => x.scanned)) return i === 0 ? T('front') : T('back2');
   return T('page', { n: i + 1 });
+}
+async function docViews(d) {
+  const views = [];
+  for (const f of d.files || []) {
+    if (f.mime === 'application/pdf') {
+      let cached = S.pdfViews.get(f.id);
+      if (!cached) {
+        const bytes = await fileBytes(f);
+        try {
+          const r = await pdfPages(bytes);
+          cached = { urls: r.urls, total: r.total, thumb: r.first ? thumbFromCanvas(r.first) : null };
+        } catch (e) { console.warn('pdf', e); cached = { urls: [], total: 0, failed: true }; }
+        S.pdfViews.set(f.id, cached);
+      }
+      if (cached.failed || !cached.urls.length) views.push({ file: f, pdfFail: true });
+      else cached.urls.forEach(u => views.push({ url: u, file: f }));
+      if (cached.thumb && d.files[0] === f && !d.th && S.key) { const cur = S.items.get(d.id); if (cur && !cur.th) saveItem(d.id, 'doc', { ...cur, th: cached.thumb }); }
+    } else views.push({ url: await fileUrl(f), file: f });
+  }
+  return views;
+}
+async function buildViewer(d) {
+  const pg = $('#pages'); if (!pg) return;
+  let views;
+  try { views = await docViews(d); }
+  catch { if (pg.isConnected) pg.innerHTML = `<div class="page"><span class="tiny" style="color:#A9B5B1;padding:20px;text-align:center">${T('fileMissing')}</span></div>`; return; }
+  if (!pg.isConnected) return;
+  pg.innerHTML = views.map((v, i) => v.pdfFail
+    ? `<button class="page" data-pg="${i}" aria-label="${T('openPdf')}"><div style="display:flex;flex-direction:column;align-items:center;gap:8px">${I.file(48)}<b style="color:#fff">${esc(v.file.name || T('pdfFile'))}</b><span class="tiny" style="color:#A9B5B1">${fmtSize(v.file.size)} · ${T('openPdf')}</span></div></button>`
+    : `<button class="page" data-pg="${i}" aria-label="${esc(viewLabel(d, views, i))}"><img src="${v.url}" alt="${esc(viewLabel(d, views, i))}"></button>`).join('');
+  const cnt = $('#pgcount'); if (cnt) cnt.textContent = `${views.length === 1 ? T('nPage') : T('nPages', { n: views.length })} · ${fmtSize((d.files || []).reduce((a, x) => a + x.size, 0))}`;
+  const chips = $('#pgchips');
+  const on = 'background:#fff;color:#14201C;border-color:#fff', off = 'background:transparent;color:#D5DCDA;border-color:#3C4945';
+  if (chips) chips.innerHTML = views.length > 1 ? views.map((_, i) => `<button class="chip sm" data-go="${i}" style="${i === 0 ? on : off}">${esc(viewLabel(d, views, i))}</button>`).join('') : '';
+  document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => pg.scrollTo({ left: (pg.clientWidth + 10) * +b.dataset.go, behavior: 'smooth' }));
+  pg.addEventListener('scroll', () => { const i = Math.round(pg.scrollLeft / (pg.clientWidth + 10)); document.querySelectorAll('[data-go]').forEach((b, j) => { b.style.cssText = j === i ? on : off; }); }, { passive: true });
+  pg.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => {
+    const v = views[+b.dataset.pg];
+    if (v.pdfFail) return openPdfExternally(d, v.file);
+    openZoom(v.url, viewLabel(d, views, +b.dataset.pg));
+  });
+}
+async function openPdfExternally(d, f) {
+  try {
+    if (isIOS && standalone()) return shareFiles([new File([await fileBytes(f)], safeName(f.name || d.title), { type: f.mime })], d.title);
+    window.open(await fileUrl(f), '_blank');
+  } catch { toast(T('fileMissing')); }
+}
+function openZoom(u, label) {
+  const z = document.createElement('div'); z.className = 'zoom'; let lvl = 1;
+  z.innerHTML = `<div class="row" style="padding:calc(10px + var(--sat)) 14px 10px;color:#fff"><button class="ibtn" data-x style="background:#1E2B27;border-color:#33423D;color:#fff" aria-label="${T('close')}">${I.x()}</button><b class="grow">${esc(label)}</b><button class="ibtn" data-z style="background:#1E2B27;border-color:#33423D;color:#fff;width:auto;padding:0 12px">1×</button></div><div class="wrap"><img src="${u}" alt=""></div>`;
+  document.body.appendChild(z);
+  z.querySelector('[data-x]').onclick = () => z.remove();
+  z.querySelector('[data-z]').onclick = e => { lvl = lvl % 3 + 1; z.className = 'zoom' + (lvl > 1 ? ' z' + lvl : ''); e.currentTarget.textContent = lvl + '×'; };
 }
 function renderDoc(r) {
   const d = S.items.get(r.id);
@@ -982,8 +1036,8 @@ function renderDoc(r) {
         <div class="grow"><div style="font-weight:700;font-size:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.title)}</div><div class="tiny" style="color:#A9B5B1">${esc([f && f.name, (d.owners || []).map(personName).filter(Boolean).join(', ')].filter(Boolean).join(' · '))}</div></div>
         <button class="ibtn" id="starbtn" aria-label="${d.star ? T('unstar') : T('star')}" style="background:rgba(255,255,255,.1);border:0;color:#fff">${d.star ? I.starF(20) : I.star(20)}</button>
       </div>
-      <div class="pages" id="pages">${files.map((x, i) => `<button class="page" data-pg="${i}" aria-label="${esc(pageLabel(d, i))}">${x.mime === 'application/pdf' ? `<div style="display:flex;flex-direction:column;align-items:center;gap:8px">${I.file(48)}<b style="color:#fff">${esc(x.name || T('pdfFile'))}</b><span class="tiny" style="color:#A9B5B1">${fmtSize(x.size)} · ${T('openPdf')}</span></div>` : `<div class="spin"></div>`}</button>`).join('')}</div>
-      ${pages > 1 ? `<div class="row" style="justify-content:center;gap:8px;flex-wrap:wrap">${files.map((_, i) => `<button class="chip sm" data-go="${i}" style="${i === 0 ? 'background:#fff;color:#14201C;border-color:#fff' : 'background:transparent;color:#D5DCDA;border-color:#3C4945'}">${esc(pageLabel(d, i))}</button>`).join('')}</div>` : ''}
+      <div class="pages" id="pages">${files.length ? files.map(() => `<div class="page"><div class="spin"></div></div>`).join('') : ''}</div>
+      <div class="row" id="pgchips" style="justify-content:center;gap:8px;flex-wrap:wrap"></div>
     </div>
     <div class="acts">
       <button class="act" id="dl">${I.download()}${T('download')}</button>
@@ -995,7 +1049,7 @@ function renderDoc(r) {
       ${d.number ? `<div class="kv"><span>${T('number')}</span><span style="font-variant-numeric:tabular-nums">${num}<button class="mini" id="rev" aria-label="${hide ? T('showNum') : T('hideNum')}">${hide ? I.eye() : I.eyeOff()}</button><button class="mini" id="cp" aria-label="${T('copyNum')}">${I.copy()}</button></span></div>` : ''}
       <div class="kv"><span>${T('belongsTo')}</span><span>${esc((d.owners || []).map(personName).filter(Boolean).join(', ') || T('unassigned'))}</span></div>
       <div class="kv"><span>${T('validUntil')}</span><span ${n !== null && n <= (d.remind || 30) ? 'style="color:var(--orange-fg)"' : ''}>${d.expiry ? fmtDate(d.expiry) + (n !== null && n <= 90 ? ' · ' + (n < 0 ? T('expiredAgo') : T('daysLeft', { n })) : '') : T('noExpiry')}</span></div>
-      <div class="kv"><span>${T('files')}</span><span>${pages === 1 ? T('nPage') : T('nPages', { n: pages })} · ${fmtSize(totalSize)}</span></div>
+      <div class="kv"><span>${T('files')}</span><span id="pgcount">${pages === 1 ? T('nPage') : T('nPages', { n: pages })} · ${fmtSize(totalSize)}</span></div>
       <div class="kv"><span>${T('added')}</span><span>${fmtTs(d.created)}</span></div>
     </div>
     ${d.expiry ? `<button class="btn sec" id="cal">${I.cal()}${T('addCal')}</button>` : ''}
@@ -1011,35 +1065,9 @@ function renderDoc(r) {
   $('#mv').onclick = async () => { const to = await pickFolder(d.folder); if (to !== undefined && to) { await saveItem(d.id, 'doc', { ...d, folder: to }); render(); } };
   const cal = $('#cal'); if (cal) cal.onclick = () => calendarFor(d);
   $('#deld').onclick = async () => { if (await confirmP(T('delDocQ', { n: d.title }), T('del'), true)) { removeDoc(d); toast(T('deleted')); nav(d.folder ? '#/f/' + d.folder : '#/home'); } };
-  const pg = $('#pages');
-  document.querySelectorAll('[data-go]').forEach(b => b.onclick = () => pg.scrollTo({ left: pg.clientWidth * +b.dataset.go + 10 * +b.dataset.go, behavior: 'smooth' }));
-  pg.addEventListener('scroll', () => { const i = Math.round(pg.scrollLeft / (pg.clientWidth + 10)); document.querySelectorAll('[data-go]').forEach((b, j) => { b.style.cssText = j === i ? 'background:#fff;color:#14201C;border-color:#fff' : 'background:transparent;color:#D5DCDA;border-color:#3C4945'; }); }, { passive: true });
-  document.querySelectorAll('[data-pg]').forEach(b => b.onclick = () => openPage(d, +b.dataset.pg));
-  // decrypt pages
-  files.forEach(async (x, i) => {
-    if (x.mime === 'application/pdf') return;
-    const el = document.querySelector(`[data-pg="${i}"]`);
-    try { const u = await fileUrl(x); if (el && el.isConnected) el.innerHTML = `<img src="${u}" alt="${esc(pageLabel(d, i))}">`; }
-    catch { if (el && el.isConnected) el.innerHTML = `<span class="tiny" style="color:#A9B5B1;padding:20px;text-align:center">${T('fileMissing')}</span>`; }
-  });
+  buildViewer(d);
 }
 const maskNum = s => { const t = String(s).replace(/\s/g, ''); if (t.length <= 6) return '••••'; return esc(t.slice(0, 4) + ' •••• •••• ' + t.slice(-4)); };
-async function openPage(d, i) {
-  const f = d.files[i];
-  try {
-    if (f.mime === 'application/pdf') {
-      const u = await fileUrl(f);
-      if (isIOS && standalone()) return shareFiles([new File([await fileBytes(f)], safeName(f.name || d.title) , { type: f.mime })], d.title);
-      window.open(u, '_blank'); return;
-    }
-    const u = await fileUrl(f);
-    const z = document.createElement('div'); z.className = 'zoom'; let lvl = 1;
-    z.innerHTML = `<div class="row" style="padding:calc(10px + var(--sat)) 14px 10px;color:#fff"><button class="ibtn" data-x style="background:#1E2B27;border-color:#33423D;color:#fff" aria-label="${T('close')}">${I.x()}</button><b class="grow">${esc(pageLabel(d, i))}</b><button class="ibtn" data-z style="background:#1E2B27;border-color:#33423D;color:#fff;width:auto;padding:0 12px">1×</button></div><div class="wrap"><img src="${u}" alt=""></div>`;
-    document.body.appendChild(z);
-    z.querySelector('[data-x]').onclick = () => z.remove();
-    z.querySelector('[data-z]').onclick = e => { lvl = lvl % 3 + 1; z.className = 'zoom' + (lvl > 1 ? ' z' + lvl : ''); e.currentTarget.textContent = lvl + '×'; };
-  } catch { toast(T('fileMissing')); }
-}
 function removeDoc(d) { (d.files || []).forEach(delFile); deleteItem(d.id); }
 const safeName = s => (String(s || 'Dokita').replace(/[^\p{L}\p{N} ._-]+/gu, ' ').trim() || 'Dokita');
 async function docAsFiles(d) {
@@ -1111,7 +1139,7 @@ function renderEdit(r) {
     </div>
     <input type="file" id="in-cam" accept="image/*" capture="environment" class="hidden">
     <input type="file" id="in-gal" accept="image/*,application/pdf" multiple class="hidden">
-    ${D.pages.length ? `<div class="pgs">${D.pages.map((p, i) => `<div class="pg"><div class="im">${p.existing && p.existing.mime === 'application/pdf' || p.mime === 'application/pdf' ? I.file(28) : `<img data-pthumb="${i}" src="${p.thumb || (i === 0 && editing && editing.th) || ''}" alt="">`}<button class="rm" data-rm="${i}" aria-label="${T('remove')}">${I.x(14)}</button></div><span class="tiny">${D.pages.length === 2 && !D.pages.some(x => x.scanned || (x.existing && x.existing.scanned)) ? (i ? T('back2') : T('front')) : T('page', { n: i + 1 })}</span></div>`).join('')}</div>` : ''}
+    ${D.pages.length ? `<div class="pgs">${D.pages.map((p, i) => `<div class="pg"><div class="im">${(p.existing && p.existing.mime === 'application/pdf' || p.mime === 'application/pdf') && !p.thumb ? I.file(28) : `<img data-pthumb="${i}" src="${p.thumb || (i === 0 && editing && editing.th) || ''}" alt="">`}<button class="rm" data-rm="${i}" aria-label="${T('remove')}">${I.x(14)}</button></div><span class="tiny">${D.pages.length === 2 && !D.pages.some(x => x.scanned || (x.existing && x.existing.scanned)) ? (i ? T('back2') : T('front')) : T('page', { n: i + 1 })}</span></div>`).join('')}</div>` : ''}
     <form id="ef" style="display:flex;flex-direction:column;gap:14px">
       <label class="f">${T('name')}<input class="in" name="title" value="${esc(D.title)}" placeholder="${T('namePh')}" required></label>
       <div class="f" style="display:flex;flex-direction:column;gap:6px;font-size:12px;font-weight:700;color:var(--sub)">${T('belongsTo')}
@@ -1150,7 +1178,9 @@ async function addCaptured(file, scan) {
   try {
     if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
       if (file.size > MAX_FILE) return toast(T('tooBig'));
-      D.pages.push({ blob: file, mime: 'application/pdf', name: file.name, size: file.size });
+      let thumb = null;
+      try { toast(T('processing'), 1500); thumb = await pdfThumb(new Uint8Array(await file.arrayBuffer())); } catch (e) { console.warn('pdf thumb', e); }
+      D.pages.push({ blob: file, mime: 'application/pdf', name: file.name, size: file.size, thumb });
       if (!D.title) D.title = file.name.replace(/\.pdf$/i, '');
       return render();
     }
