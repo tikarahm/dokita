@@ -258,6 +258,15 @@ export const DICT = {
     // default folders
     dfIdentity: 'Identity', dfFamily: 'Family', dfEducation: 'Education', dfHealth: 'Health', dfVehicle: 'Vehicle', dfFinance: 'Finance',
     more: 'More options',
+    allDocs: 'All documents',
+    sortBy: 'Sort by',
+    sortNew: 'Newest first',
+    sortName: 'Name A\u2013Z',
+    sortExp: 'Expiring soonest',
+    viewAs: 'View as',
+    viewGrid: 'Grid',
+    viewList: 'List',
+    nDocs: '{n} documents',
     me: 'Me'
   },
   id: {
@@ -505,6 +514,15 @@ export const DICT = {
     dayAgo: 'kemarin',
     dfIdentity: 'Identitas', dfFamily: 'Keluarga', dfEducation: 'Pendidikan', dfHealth: 'Kesehatan', dfVehicle: 'Kendaraan', dfFinance: 'Keuangan',
     more: 'Opsi lain',
+    allDocs: 'Semua dokumen',
+    sortBy: 'Urutkan',
+    sortNew: 'Terbaru',
+    sortName: 'Nama A\u2013Z',
+    sortExp: 'Kedaluwarsa terdekat',
+    viewAs: 'Tampilan',
+    viewGrid: 'Kotak',
+    viewList: 'Daftar',
+    nDocs: '{n} dokumen',
     me: 'Aku'
   }
 };

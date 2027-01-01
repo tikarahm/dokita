@@ -2,7 +2,7 @@
 import { DICT } from './i18n.js';
 import { photoToPage, openScanner, jpegsToPdf, loadImage, drawToCanvas, thumbFrom } from './scan.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const FB = 'https://www.gstatic.com/firebasejs/13.5.1/';
 const CHUNK = 900 * 1024;           // Firestore docs max out at 1 MiB
 const MAX_FILE = 15 * 1024 * 1024;
@@ -458,8 +458,9 @@ function render() {
   if (sc !== 'app' || !S.key) return;
   const r = route();
   if (S.draft && r.name !== 'new' && r.name !== 'edit') S.draft = null;
-  if (r.name !== 'f') S.select = null;
-  ({ home: renderHome, folders: renderFolders, f: renderFolder, d: renderDoc, new: renderEdit, edit: renderEdit, star: renderStarred, exp: renderExpiring, settings: renderSettings }[r.name] || renderHome)(r);
+  S.selRoute = r.name + '/' + (r.id || '');
+  if (S.select && S.selRoute !== S.selFor) S.select = null;
+  ({ all: renderAll, home: renderHome, folders: renderFolders, f: renderFolder, d: renderDoc, new: renderEdit, edit: renderEdit, star: renderStarred, exp: renderExpiring, settings: renderSettings }[r.name] || renderHome)(r);
 }
 
 /* ================= pre-app screens ================= */
@@ -702,9 +703,10 @@ function thumbHtml(d, cls = 'thumbimg') {
   const pdf = (d.files || []).some(f => f.mime === 'application/pdf');
   return `<div class="ico" style="${colorCls(pdf ? 'pink' : 'teal')}">${pdf ? 'PDF' : 'IMG'}</div>`;
 }
-function docRow(d) {
+function docRow(d, extra) {
   const f = S.items.get(d.folder);
-  return `<a href="#/d/${d.id}" class="li">${thumbHtml(d)}<div class="grow"><b>${esc(d.title)}</b><div class="tiny">${esc([(d.owners || []).map(personName).filter(Boolean).join(', '), f && f.name].filter(Boolean).join(' · '))}</div></div>${d.star ? I.starF() : ''}</a>`;
+  const sel = S.select, on = sel && sel.has(d.id);
+  return `<a href="#/d/${d.id}" class="li" data-doc="${d.id}">${sel ? `<span class="ico" style="width:26px;height:26px;border-radius:99px;${on ? 'background:var(--accent);color:var(--accent-ink)' : 'border:2px solid var(--line2)'}">${on ? I.check(16) : ''}</span>` : ''}${thumbHtml(d)}<div class="grow"><b>${esc(d.title)}</b><div class="tiny">${esc([(d.owners || []).map(personName).filter(Boolean).join(', '), f && f.name].filter(Boolean).join(' · '))}</div>${extra ? `<div class="tags" style="padding:4px 0 0">${expTag(d)}</div>` : ''}</div>${d.star ? I.starF() : ''}</a>`;
 }
 function docCard(d) {
   const sel = S.select;
@@ -769,6 +771,7 @@ function homeBody(roots, exp, recentIds) {
     ${e0 ? `<a href="#/exp" class="warncard"><div class="ico" style="background:var(--card);color:var(--orange-fg)">${I.clock(20)}</div>
       <div class="grow"><div style="font-weight:700">${exp.length === 1 ? T('expiring1') : T('expiringN', { n: exp.length })}${expired ? ' · ' + T('expiredN', { n: expired }) : ''}</div>
       <div style="font-size:13px;opacity:.85">${esc(e0.title)}${(e0.owners || []).length ? ' (' + esc((e0.owners || []).map(personName).join(', ')) + ')' : ''} · ${(() => { const n = daysUntil(e0.expiry); return n < 0 ? T('expiredAgo') : n === 0 ? T('today') : T('daysLeft', { n }); })()}</div></div>${I.chevR()}</a>` : ''}
+    <a href="#/all" class="card row" style="padding:14px"><div class="ico" style="${colorCls('teal')}">${I.file(20)}</div><div class="grow"><div style="font-weight:700">${T('allDocs')}</div><div class="tiny">${totalDocs === 1 ? T('nFile') : T('nFiles', { n: totalDocs })}</div></div>${I.chevR()}</a>
     <div class="row between"><h2>${T('folders')}</h2><span class="sub">${T('foldersCount', { f: folders().length, d: totalDocs })}</span></div>
     <div class="grid2">${roots.map(folderCard).join('')}</div>
     <button class="dashed" data-newfolder>${T('newFolder')}</button>
@@ -825,18 +828,11 @@ function renderFolder(r) {
     ${peopleChips()}
     ${subs.map(s => `<a href="#/f/${s.id}" class="card row" style="padding:10px 12px"><span style="color:var(--${s.color}-fg)">${I.folder(22)}</span><div class="grow"><div style="font-weight:600;font-size:14px">${esc(s.name)}</div><div class="tiny">${T('subfolder')} · ${T('nFiles', { n: docCountIn(s.id) })}</div></div>${I.chevR(16)}</a>`).join('')}
     ${list.length ? `<div class="grid2">${list.map(docCard).join('')}</div><div class="tiny" style="text-align:center">${T('longPress')}</div>` : `<div class="empty">${T('emptyFolder')}</div>`}
-    ${sel ? `<div class="card row" style="padding:10px;position:sticky;bottom:calc(84px + var(--sab))"><b class="grow" style="padding-left:6px">${T('nSelected', { n: sel.size })}</b>
-      <button class="ibtn" id="selmove" aria-label="${T('move')}">${I.move()}</button><button class="ibtn" id="seldl" aria-label="${T('download')}">${I.download()}</button><button class="ibtn" id="seldel" aria-label="${T('del')}" style="color:var(--danger)">${I.trash()}</button></div>` : ''}
+    ${selBar(sel)}
   </div>${sel ? '' : `<a href="#/new?folder=${f.id}" class="fabx">${I.plus(20)}${T('addFile')}</a>`}${bottomNav('folders')}`);
   bindCommon();
   $('[data-back]').onclick = () => nav(f.parent ? '#/f/' + f.parent : '#/folders');
-  $('#selbtn').onclick = () => { S.select = S.select ? null : new Set(); render(); };
-  if (sel) {
-    document.querySelectorAll('[data-doc]').forEach(a => a.onclick = e => { e.preventDefault(); const id = a.dataset.doc; sel.has(id) ? sel.delete(id) : sel.add(id); render(); });
-    $('#selmove').onclick = async () => { if (!sel.size) return; const to = await pickFolder(f.id); if (to === undefined) return; for (const id of sel) { const d = S.items.get(id); await saveItem(id, 'doc', { ...d, folder: to }); } S.select = null; render(); };
-    $('#seldl').onclick = async () => { for (const id of sel) await downloadDoc(S.items.get(id)); };
-    $('#seldel').onclick = async () => { if (!sel.size || !(await confirmP(T('delDocQ', { n: sel.size + ' docs' }), T('del'), true))) return; for (const id of sel) removeDoc(S.items.get(id)); S.select = null; render(); };
-  }
+  bindSelect(f.id);
   $('#fopt').onclick = () => folderMenu(f);
 }
 async function folderMenu(f) {
@@ -889,6 +885,66 @@ async function pickFolder(current, movingFolder) {
     <div class="row"><button class="btn sec" data-x>${T('cancel')}</button><button class="btn" data-ok>${T('move')}</button></div>`,
     (e, close, back) => { if (e.target.closest('[data-x]')) close(null); if (e.target.closest('[data-ok]')) close({ v: back.querySelector('#pf').value || null }); });
   return v ? v.v : undefined;
+}
+
+/* ================= selection (folder + all documents) ================= */
+function selBar(sel) {
+  if (!sel) return '';
+  return `<div class="card row" style="padding:10px;position:sticky;bottom:calc(84px + var(--sab));z-index:5"><b class="grow" style="padding-left:6px">${T('nSelected', { n: sel.size })}</b>
+    <button class="ibtn" id="selmove" aria-label="${T('move')}">${I.move()}</button><button class="ibtn" id="seldl" aria-label="${T('download')}">${I.download()}</button><button class="ibtn" id="seldel" aria-label="${T('del')}" style="color:var(--danger)">${I.trash()}</button></div>`;
+}
+function bindSelect(current) {
+  const sb = $('#selbtn');
+  if (sb) sb.onclick = () => { S.select = S.select ? null : new Set(); S.selFor = S.selRoute; render(); };
+  const sel = S.select;
+  if (!sel) return;
+  document.querySelectorAll('[data-doc]').forEach(a => a.onclick = e => { e.preventDefault(); const id = a.dataset.doc; sel.has(id) ? sel.delete(id) : sel.add(id); render(); });
+  $('#selmove').onclick = async () => { if (!sel.size) return; const to = await pickFolder(current); if (to === undefined || !to) return; for (const id of sel) { const d = S.items.get(id); await saveItem(id, 'doc', { ...d, folder: to }); } S.select = null; render(); };
+  $('#seldl').onclick = async () => { for (const id of sel) await downloadDoc(S.items.get(id)); };
+  $('#seldel').onclick = async () => { if (!sel.size || !(await confirmP(T('delDocQ', { n: T('nDocs', { n: sel.size }) }), T('del'), true))) return; for (const id of sel) removeDoc(S.items.get(id)); S.select = null; render(); };
+}
+
+/* ================= all documents ================= */
+function sortDocs(list, mode) {
+  const by = {
+    new: (a, b) => (b.created || 0) - (a.created || 0),
+    name: (a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }),
+    exp: (a, b) => (a.expiry || '9999').localeCompare(b.expiry || '9999') || a.title.localeCompare(b.title),
+  }[mode] || ((a, b) => (b.created || 0) - (a.created || 0));
+  return list.sort(by);
+}
+function renderAll() {
+  const mode = ls.get('sort', 'new'), view = ls.get('view', 'grid');
+  const list = sortDocs(docs().filter(passFilter), mode);
+  const sel = S.select;
+  setApp(`<div class="scr">
+    <div class="row">
+      <button class="ibtn" data-back aria-label="${T('back')}">${I.chevL()}</button>
+      <h1 class="grow">${T('allDocs')}</h1>
+      <button class="ibtn" id="selbtn" style="width:auto;padding:0 12px;font-size:13px;font-weight:700">${sel ? T('done') : T('select')}</button>
+    </div>
+    ${peopleChips()}
+    <div class="row">
+      <label class="grow" style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--sub);font-weight:600">${I.filter(16)}
+        <select id="sortsel" class="in" style="height:40px;font-size:14px;font-weight:600" aria-label="${T('sortBy')}">
+          ${[['new', T('sortNew')], ['name', T('sortName')], ['exp', T('sortExp')]].map(([v, l]) => `<option value="${v}" ${mode === v ? 'selected' : ''}>${l}</option>`).join('')}
+        </select></label>
+      <div class="seg" role="group" aria-label="${T('viewAs')}" style="flex:none">
+        <button data-view="grid" class="${view === 'grid' ? 'on' : ''}" style="padding:0 12px">${T('viewGrid')}</button>
+        <button data-view="list" class="${view === 'list' ? 'on' : ''}" style="padding:0 12px">${T('viewList')}</button>
+      </div>
+    </div>
+    <div class="sub">${list.length === 1 ? T('nFile') : T('nFiles', { n: list.length })}</div>
+    ${!list.length ? `<div class="empty">${docs().length ? T('noResults') : T('emptyHome')}</div>`
+      : view === 'grid' ? `<div class="grid2">${list.map(docCard).join('')}</div>`
+      : `<div class="card" style="padding:0 14px"><div class="list">${list.map(d => docRow(d, true)).join('')}</div></div>`}
+    ${selBar(sel)}
+  </div>${bottomNav('home')}`);
+  bindCommon();
+  $('[data-back]').onclick = () => nav('#/home');
+  $('#sortsel').onchange = e => { ls.set('sort', e.target.value); render(); };
+  document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => { ls.set('view', b.dataset.view); render(); });
+  bindSelect(null);
 }
 
 /* ================= lists ================= */
@@ -1194,6 +1250,7 @@ function renderSettings() {
 
     <h2 class="h3">${T('account')}</h2>
     <div class="grp">
+      <button class="it" id="myname"><span class="grow">${T('yourName')}</span><span class="v">${esc(myName() || '—')}</span>${I.edit(16)}</button>
       <div class="it"><span class="grow">${esc(S.user.email)}</span></div>
       <div class="it"><span class="grow">${T('storagePersist')}</span><span class="v" id="persist">…</span></div>
       <button class="it" id="so" style="color:var(--danger)"><span class="grow">${T('signOut')}</span></button>
@@ -1229,6 +1286,16 @@ function renderSettings() {
     ['pin.', 'bio.', 'pinFails.', 'have.', 'recent.', 'vmeta.', 'bioAsked.'].forEach(k => ls.del(k + V()));
     ls.del('vault.' + uid()); S.vid = null; stopSync(); S.key = null; S.locked = true;
     go('vault');
+  };
+  $('#myname').onclick = async () => {
+    const n = await askP({ title: T('yourName'), label: T('yourName'), value: myName() });
+    if (!n || !n.trim()) return;
+    const nm = n.trim();
+    ls.set('name.' + uid(), nm);
+    fire(S.fa.updateProfile(S.user, { displayName: nm }));
+    const me = people().find(p => p.uid === uid());
+    if (me && (me.name === DICT.en.me || me.name === DICT.id.me || !me.name)) await saveItem(me.id, 'person', { ...me, name: nm });
+    render();
   };
   $('#so').onclick = async () => { if (await confirmP(T('signOutQ'), T('signOut'), true)) { stopSync(); S.key = null; await S.fa.signOut(S.auth); } };
 }

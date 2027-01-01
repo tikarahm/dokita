@@ -1,5 +1,5 @@
 // Dokita service worker: keeps the app (and the libraries it loads) available offline.
-const CACHE = 'dokita-v1.0.0';
+const CACHE = 'dokita-v1.1.0';
 const SHELL = ['./', 'index.html', 'app.js', 'i18n.js', 'scan.js', 'cv-worker.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 const LIBS = ['https://www.gstatic.com/firebasejs/', 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@'];
 
